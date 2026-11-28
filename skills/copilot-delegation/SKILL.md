@@ -72,6 +72,17 @@ At terminal status, report `completed`, `failed`, `cancelled`, or `timed out` ac
 
 Live jobs are process-local: a server restart loses them, and each host (Codex, Claude, …) runs its own server. Finished-job metadata and feedback are durable and shared through `copilot_history`; check it when choosing between roles or models, or before escalating, and record `copilot_feedback` even for jobs from an earlier session. This skill does not create durable learning or hard cost caps, and staged edits are reviewed by you, not sandboxed execution. Respect a user's "do not delegate" instruction without calling inference tools.
 
+## Peer conversations
+
+A one-off job starts from only your brief. A peer is a lasting Copilot conversation you continue turn by turn. Use one when the next brief would mostly retell what the delegate already knows: multi-stage work, a drafting partner across days, a thread with settled decisions. Keep reviews one-off. A reviewer that shares your history is less independent.
+
+- `copilot_peer_open` records the peer without inference: `name`, `purpose`, `sharingAuthorized: true`, a role (`analysis`, `code_proposal` or `sparring`) or an explicit `model`, the grants, an optional `preamble`, `tokenBudget` and `idleDays` (default 14). Grants are fixed for the peer's life; open a new peer to change them. Peers refuse `files` together with `web` for now.
+- Peers load the user's personal Copilot instructions. If those point to shared guidance files, grant read access to those files at open, or say in the preamble what the peer should work from.
+- `copilot_peer_send` runs one ordinary job on the peer's session. Collect it with `copilot_wait`. Review and apply its staged edits with `copilot_changes` and `copilot_apply` before the next send; later turns discard them. Tell the peer in the next prompt what you applied or rejected.
+- One turn at a time per peer, across servers. A retry with the same `requestId` returns the same job.
+- `copilot_peer_list` shows turns, observed usage, expiry and whether a turn is running. `copilot_peer_close` ends a peer and deletes its Copilot session log unless `deleteLog: false`. Idle peers expire at server start.
+- Budgets are soft and post-paid: a turn that crosses the budget still finishes, and the next send is refused.
+
 ## Leads that can delegate
 
 When the task benefits from decomposition and the user permits subdelegation, discover `copilot_orchestrate`. This is separate from `copilot_delegate` (ordinary leaf) and `parentJobId` (finished-job escalation). Choosing an expensive lead should not force it to do every subtask itself.

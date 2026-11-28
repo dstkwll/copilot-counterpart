@@ -19,10 +19,13 @@ function publicEventData(event) {
 
 // SDK-independent job state machine. Each job owns a separate runtime.
 export class Supervisor {
-  constructor(factory, { maxActive = 2, maxJobs = 32, maxEvents = 512, history, auditLog = process.env.COPILOT_COUNTERPART_AUDIT_LOG } = {}) {
+  constructor(factory, { maxActive = 2, maxJobs = 32, maxEvents = 512, history, sessions, keepSessions = async () => [], onSettled, auditLog = process.env.COPILOT_COUNTERPART_AUDIT_LOG } = {}) {
     this.auditLog = auditLog || undefined; // optional JSONL file of every file, web and action access, for evaluation and debugging
     this.factory = factory;
     this.history = history; // optional durable, metadata-only record of finished jobs
+    this.sessions = sessions; // optional SessionLogs: deletes a forgotten job's Copilot session log
+    this.onSettled = onSettled;
+    this.keepSessions = keepSessions; // session IDs that must survive forget and prune (open peers)
     this.maxActive = maxActive;
     this.maxJobs = maxJobs;
     this.maxEvents = maxEvents;
@@ -56,18 +59,18 @@ export class Supervisor {
   snapshot(job) {
     return { jobId: job.id, status: job.status, model: job.model,
       reasoningEffort: job.reasoningEffort, partial: job.partial?.text, route: job.route, delegation: job.delegation, workspace: job.workspace?.summary(), web: job.web?.summary(), actions: job.actions?.summary(), usage: job.usage, feedback: job.feedback,
-      sessionId: job.session?.sessionId, cursor: job.cursor,
+      sessionId: job.session?.sessionId, ...(job.peer ? { peerId: job.peer.peerId } : {}), cursor: job.cursor,
       createdAt: job.createdAt, error: job.error, result: job.result,
       resultTruncated: job.resultTruncated ?? false };
   }
 
   list() { return [...this.jobs.values()].map(j => this.snapshot(j)); }
 
-  start({ requestId, prompt, model, reasoningEffort, route, timeoutSeconds = 300, delegation, runtimeCatalog, workspace, web, actions, meta }) {
+  start({ requestId, prompt, model, reasoningEffort, route, timeoutSeconds = 300, delegation, runtimeCatalog, workspace, web, actions, meta, peer }) {
     if (this.closed) throw new Error('Supervisor is shutting down.');
     if (!requestId || !prompt || prompt.length > 200000 || !model || timeoutSeconds < 1 || timeoutSeconds > 900)
       throw new Error('Invalid request: require requestId, model, bounded prompt and timeout (1–900 seconds).');
-    const fingerprint = createHash('sha256').update(JSON.stringify({ prompt, model, reasoningEffort, route, timeoutSeconds, delegation, files: workspace?.spec, web: Boolean(web), actions: actions?.names })).digest('hex');
+    const fingerprint = createHash('sha256').update(JSON.stringify({ prompt, model, reasoningEffort, route, timeoutSeconds, delegation, files: workspace?.spec, web: Boolean(web), actions: actions?.names, ...(peer ? { peer: { peerId: peer.peerId, sessionId: peer.sessionId } } : {}) })).digest('hex');
     const prior = [...this.jobs.values()].find(j => j.requestId === requestId);
     if (prior) {
       if (prior.fingerprint !== fingerprint) throw new Error('requestId already used with different inputs.');
@@ -77,7 +80,7 @@ export class Supervisor {
       throw new Error('Active job limit reached. Wait or cancel an existing job.');
     if (this.jobs.size >= this.maxJobs)
       throw new Error('Job history is full. Forget a finished job before starting another.');
-    const job = { id: randomUUID(), requestId, fingerprint, model, reasoningEffort, route, delegation, runtimeCatalog, workspace, web, actions, meta, usage: { inputTokens: 0, outputTokens: 0, events: 0 }, status: 'starting',
+    const job = { id: randomUUID(), requestId, fingerprint, model, reasoningEffort, route, delegation, runtimeCatalog, workspace, web, actions, meta, peer, usage: { inputTokens: 0, outputTokens: 0, events: 0 }, status: 'starting',
       createdAt: new Date().toISOString(), events: [], cursor: 0, waiters: new Set(), result: '' };
     this.jobs.set(job.id, job);
     const access = type => entry => { this.record(job, type, entry); this.audit(job, type, entry); };
@@ -99,6 +102,7 @@ export class Supervisor {
       job.runtime = this.factory(job);
       job.session = await job.runtime.open(job.model, event => {
         if (terminal.has(job.status)) return;
+        if (job.peer && !job.sent && ['session.idle', 'assistant.message', 'session.error'].includes(event.type)) return;
         // Token deltas are coalesced: one assistant.streaming event per message (which
         // wakes long polls) plus a short tail in the snapshot. Recording every delta
         // flooded pollers' context and evicted audit events from the bounded history;
@@ -131,10 +135,11 @@ export class Supervisor {
           void this.cancel(job.id);
         }
         if (event.type === 'session.idle') this.finish(job, event.data?.aborted ? 'cancelled' : 'completed');
-      }, { reasoningEffort: job.reasoningEffort });
+      }, { reasoningEffort: job.reasoningEffort, ...(job.peer ? { peer: job.peer } : {}) });
       if (terminal.has(job.status)) return;
       job.status = 'running';
       this.record(job, 'supervisor.ready', { sessionId: job.session.sessionId });
+      if (job.peer) job.sent = true;
       await job.session.send({ prompt });
       if (!terminal.has(job.status)) await new Promise(resolve => { job.done = resolve; });
     } catch (error) {
@@ -148,6 +153,8 @@ export class Supervisor {
         // Fail closed: an unconfirmed runtime shutdown must not free capacity.
         this.record(job, 'supervisor.cleanup_error', { message: error.message });
       }
+      try { await this.onSettled?.(job); }
+      catch (error) { this.record(job, 'supervisor.settle_error', { message: error.message }); }
     }
   }
 
@@ -251,9 +258,11 @@ export class Supervisor {
   // has shut down, so the delegate can no longer stage anything.
   async apply(id, changeSetHash) {
     const job = this.workspaceJob(id);
+    if (job.superseded) throw new Error('A later peer turn started; this turn\'s staged edits were discarded.');
     if (!terminal.has(job.status)) throw new Error('Apply only after the job has finished.');
     await job.task;
     if (!job.cleanupComplete) throw new Error('Runtime shutdown is unconfirmed; refusing to apply.');
+    if (job.superseded) throw new Error("A later peer turn started; this turn's staged edits were discarded.");
     const result = await job.workspace.apply(changeSetHash);
     this.record(job, 'supervisor.applied', { files: result.applied });
     return { jobId: id, ...result };
@@ -265,7 +274,17 @@ export class Supervisor {
     await job.task;
     if (!job.cleanupComplete) throw new Error('Runtime cleanup is unconfirmed; cannot forget its occupied slot.');
     this.jobs.delete(id);
-    return { forgotten: id, note: 'Removed bridge memory only; SDK-owned session storage is separate.' };
+    const sessionId = job.session?.sessionId;
+    let log = { removed: false, reason: 'session log deletion is not configured' };
+    if (job.peer) log = { removed: false, reason: 'the peer keeps its session log until closed' };
+    if (!job.peer && this.sessions && sessionId) {
+      try { log = await this.sessions.remove(sessionId, { keep: new Set(await this.keepSessions()) }); }
+      catch (error) { log = { removed: false, reason: `could not delete: ${String(error.message).slice(0, 200)}` }; }
+    }
+    const note = log.removed
+      ? 'Removed from bridge memory and deleted its Copilot session log.' + (job.delegation ? ' Child sessions of an orchestration tree are left to the age-based prune.' : '')
+      : `Removed from bridge memory; its Copilot session log was kept (${log.reason}).`;
+    return { forgotten: id, sessionLogDeleted: log.removed, note };
   }
 
   async close() {
