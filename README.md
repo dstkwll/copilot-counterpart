@@ -17,7 +17,7 @@ The router picks the model and reasoning effort from the task's role, complexity
 
 ## Safety model
 
-- By default delegates receive only the context you put in the prompt. Every built-in and MCP tool and every permission request is denied, configuration/instruction discovery is disabled, and each job gets a fresh empty working directory. The adapter verifies the runtime's actual tool set before sending context.
+- By default delegates receive only the context you put in the prompt. Every built-in and MCP tool and every permission request is denied, configuration/instruction discovery is disabled, and each job gets a fresh empty working directory. The adapter verifies the runtime's actual tool set before sending context. [Peer conversations](#peer-conversations) differ in one respect: they load the user's personal Copilot instructions and append to the system message. Their tool lockdown and permission denials are the same.
 - Never a shell. Each capability exists only when the call grants it:
   - `files` ([scoped files](#scoped-files)): reads limited to named paths, writes staged in memory and applied only by the lead through `copilot_apply`.
   - `web: true` ([web reads](#web-reads)): GET-only reads of public pages and APIs; local and private-network addresses are refused; every fetch is logged.
