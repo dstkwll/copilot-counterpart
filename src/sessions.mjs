@@ -80,6 +80,12 @@ export class SessionLogs {
     return false;
   }
 
+  // True when Copilot has stored a session with this ID (used to choose resume or create).
+  async exists(id) {
+    if (typeof id !== 'string' || !SESSION_ID.test(id)) return false;
+    return Boolean(await stat(join(this.root, id, 'events.jsonl')).catch(() => undefined));
+  }
+
   // Deletes one Counterpart session log. Refuses anything that is not a plain session
   // ID, not directly inside the session-state folder, or not created by Counterpart.
   async remove(id, { keep = new Set() } = {}) {
