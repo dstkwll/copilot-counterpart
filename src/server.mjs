@@ -9,6 +9,7 @@ import { Router, delegateSchema, chooseRoute, LEAD_FAMILIES } from './router.mjs
 import { grantSchema, buildGrants, grantTools } from './grants.mjs';
 import { loadRegistry } from './actions.mjs';
 import { History } from './history.mjs';
+import { SessionLogs } from './sessions.mjs';
 
 // COPILOT_SUPERVISOR_LEAD_FAMILY is the pre-rename name, still accepted.
 export function resolveLeadFamily(value = process.env.COPILOT_COUNTERPART_LEAD_FAMILY ?? process.env.COPILOT_SUPERVISOR_LEAD_FAMILY) {
@@ -21,9 +22,10 @@ export function resolveLeadFamily(value = process.env.COPILOT_COUNTERPART_LEAD_F
 
 // history defaults to the durable store only for the real server; tests that inject a
 // supervisor get none unless they pass one.
-export function createServer(supervisor, models = listModels, { leadFamily = resolveLeadFamily(), history = supervisor ? undefined : new History() } = {}) {
+export function createServer(supervisor, models = listModels, { leadFamily = resolveLeadFamily(), history = supervisor ? undefined : new History(), sessions = supervisor ? undefined : new SessionLogs() } = {}) {
   let router;
   if (supervisor && history) supervisor.history = history;
+  if (supervisor && sessions) supervisor.sessions = sessions;
   supervisor ??= new Supervisor(job => {
     const grants = { workspace: job.workspace, web: job.web, actions: job.actions };
     if (!job.delegation) return new CopilotRuntime(undefined, grantTools(grants), grants);
@@ -31,7 +33,7 @@ export function createServer(supervisor, models = listModels, { leadFamily = res
     // the lead and children form one diff), one fetch budget and one action budget.
     const tree = new DelegationTree(job.delegation, node => new CopilotRuntime(undefined, [tree.tool(node), ...grantTools(grants)], grants), job.runtimeCatalog, { leadFamily: job.route?.leadFamily });
     return tree;
-  }, { history });
+  }, { history, sessions });
   const server = new McpServer({ name: 'copilot-counterpart', version: '0.6.3' }, {
     instructions: 'Use copilot_delegate for authorized bounded reviews after meaningful changes, design sparring before consequential decisions, or well-specified analysis/code proposals. Skip trivial work. Routing selects model/effort; keep the primary assistant as decision-maker. Check project sharing authorization, supply only relevant non-secret context, poll progress, verify findings, and provide feedback. Never infer employer permission or launch unattended loops. Grant files only when the task needs them: list the smallest read set, and write paths only for edits you intend to review; staged edits reach disk only through copilot_changes then copilot_apply. Collect results with copilot_wait. web: true adds logged public reads; actions adds only owner-approved registry commands, never a shell. One supervised escalation is permitted. copilot_orchestrate explicitly enables bounded recursive delegation sharing the call\'s grants. copilot_history shows durable job outcomes and feedback.'
   });
@@ -107,7 +109,7 @@ export function createServer(supervisor, models = listModels, { leadFamily = res
     jobId, prompt: z.string().min(1).max(20000)
   }, ({ jobId, prompt }) => supervisor.steer(jobId, prompt));
   register('copilot_cancel', 'Cancel a job and terminate its dedicated Copilot runtime. Idempotent; does not undo prior actions.', { jobId }, ({ jobId }) => supervisor.cancel(jobId));
-  register('copilot_forget', 'Discard a finished, cleaned-up job from bridge memory. SDK session files are not deleted. Explicit-start deduplication is removed; routed request IDs remain reserved for this process and cannot be reused.', { jobId }, ({ jobId }) => supervisor.forget(jobId));
+  register('copilot_forget', 'Discard a finished, cleaned-up job from bridge memory and delete its Copilot session log (prompt, file text, tool results, answer) unless retention is off. Orchestration children are left to the age-based prune. Explicit-start deduplication is removed; routed request IDs remain reserved for this process and cannot be reused.', { jobId }, ({ jobId }) => supervisor.forget(jobId));
   return { server, supervisor, router };
 }
 
@@ -115,6 +117,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   // stdout carries the MCP protocol; route any stray library logging to stderr.
   console.log = console.info = console.debug = (...a) => console.error(...a);
   const { server, supervisor } = createServer();
+  // Age-based cleanup of Counterpart's own Copilot session logs, at most once a day
+  // across processes. Never blocks startup; failures are reported and skipped.
+  void supervisor.sessions?.pruneIfDue({ keep: () => supervisor.keepSessions() })
+    .then(r => { if (r?.removed) process.stderr.write(`copilot-counterpart: pruned ${r.removed} Copilot session log(s) older than ${r.days} days.\n`); })
+    .catch(error => process.stderr.write(`copilot-counterpart: session log prune skipped: ${error.message}\n`));
   let shuttingDown = false;
   const shutdown = async () => {
     if (shuttingDown) return;

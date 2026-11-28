@@ -19,10 +19,12 @@ function publicEventData(event) {
 
 // SDK-independent job state machine. Each job owns a separate runtime.
 export class Supervisor {
-  constructor(factory, { maxActive = 2, maxJobs = 32, maxEvents = 512, history, auditLog = process.env.COPILOT_COUNTERPART_AUDIT_LOG } = {}) {
+  constructor(factory, { maxActive = 2, maxJobs = 32, maxEvents = 512, history, sessions, keepSessions = async () => [], auditLog = process.env.COPILOT_COUNTERPART_AUDIT_LOG } = {}) {
     this.auditLog = auditLog || undefined; // optional JSONL file of every file, web and action access, for evaluation and debugging
     this.factory = factory;
     this.history = history; // optional durable, metadata-only record of finished jobs
+    this.sessions = sessions; // optional SessionLogs: deletes a forgotten job's Copilot session log
+    this.keepSessions = keepSessions; // session IDs that must survive forget and prune (open peers)
     this.maxActive = maxActive;
     this.maxJobs = maxJobs;
     this.maxEvents = maxEvents;
@@ -265,7 +267,16 @@ export class Supervisor {
     await job.task;
     if (!job.cleanupComplete) throw new Error('Runtime cleanup is unconfirmed; cannot forget its occupied slot.');
     this.jobs.delete(id);
-    return { forgotten: id, note: 'Removed bridge memory only; SDK-owned session storage is separate.' };
+    const sessionId = job.session?.sessionId;
+    let log = { removed: false, reason: 'session log deletion is not configured' };
+    if (this.sessions && sessionId) {
+      try { log = await this.sessions.remove(sessionId, { keep: new Set(await this.keepSessions()) }); }
+      catch (error) { log = { removed: false, reason: `could not delete: ${String(error.message).slice(0, 200)}` }; }
+    }
+    const note = log.removed
+      ? 'Removed from bridge memory and deleted its Copilot session log.' + (job.delegation ? ' Child sessions of an orchestration tree are left to the age-based prune.' : '')
+      : `Removed from bridge memory; its Copilot session log was kept (${log.reason}).`;
+    return { forgotten: id, sessionLogDeleted: log.removed, note };
   }
 
   async close() {
