@@ -17,7 +17,7 @@ The router picks the model and reasoning effort from the task's role, complexity
 
 ## Safety model
 
-- By default delegates receive only the context you put in the prompt. Every built-in and MCP tool and every permission request is denied, configuration/instruction discovery is disabled, and each job gets a fresh empty working directory. The adapter verifies the runtime's actual tool set before sending context.
+- By default delegates receive only the context you put in the prompt. Every built-in and MCP tool and every permission request is denied, configuration/instruction discovery is disabled, and each job gets a fresh empty working directory. The adapter verifies the runtime's actual tool set before sending context. [Peer conversations](#peer-conversations) differ in one respect: they load the user's personal Copilot instructions and append to the system message. Their tool lockdown and permission denials are the same.
 - Never a shell. Each capability exists only when the call grants it:
   - `files` ([scoped files](#scoped-files)): reads limited to named paths, writes staged in memory and applied only by the lead through `copilot_apply`.
   - `web: true` ([web reads](#web-reads)): GET-only reads of public pages and APIs; local and private-network addresses are refused; every fetch is logged.
@@ -93,20 +93,20 @@ The skill defers to *your* sharing authorization. To let the assistant delegate 
 
 Start a new session after registering so the tools and skill are picked up. Already-running server processes keep the routing policy they loaded.
 
-## Routing (policy v3)
+## Routing (policy v4)
 
-`copilot_delegate` takes `requestId`, `role`, `task`, `context`, `acceptanceCriteria`, `sharingAuthorized: true`, and optional `complexity` (small/normal/complex), `risk` (low/high), `leadFamily` (`openai`/`anthropic`, overriding the server default), `parentJobId` and `timeoutSeconds`.
+`copilot_delegate` takes `requestId`, `role`, `task`, `context`, `acceptanceCriteria`, `sharingAuthorized: true`, and optional `complexity` (small/normal/complex), `risk` (low/high), `leadFamily` (`openai`/`anthropic`/`google`, overriding the server default), `parentJobId` and `timeoutSeconds`.
 
-| Role | Claude lead (`anthropic`) | Codex lead (`openai`) | No lead configured |
+| Role | Claude lead (`anthropic`) | Codex lead (`openai`) | Gemini / unset (`google`) |
 | --- | --- | --- | --- |
-| review | GPT-6.1 Sol high | Claude Opus 5.5 high | GPT-6.1 Sol high |
-| correctness | GPT-6.1 Sol high | Claude Opus 5.5 high | GPT-6.1 Sol high |
-| sparring, high-risk review | GPT-6 Astra high | Claude Opus 5.5 high | Claude Opus 5.5 high |
+| review | GPT-6.2 Sol high | Claude Opus 5.5 high | GPT-6.2 Sol high |
+| correctness | GPT-6.2 Sol high | Claude Opus 5.5 high | GPT-6.2 Sol high |
+| sparring, high-risk review | GPT-6.2 Astra high | Claude Opus 5.5 high | Claude Opus 5.5 high |
 | analysis / code_proposal, small | GPT-6 Luna medium | same | same |
-| analysis / code_proposal, normal | GPT-6.1 Sol medium | same | same |
-| analysis / code_proposal, complex or high risk | GPT-6.1 Sol high | same | same |
+| analysis / code_proposal, normal | GPT-6.2 Sol medium | same | same |
+| analysis / code_proposal, complex or high risk | GPT-6.2 Sol high | same | same |
 
-- **Fallbacks.** Each route has its own ordered fallback list ([full table](docs/model-routing.md#routes)). Usually GPT-6.1 Sol falls back to GPT-6 Sol. Correctness and sparring also try the other family's strongest model, but Claude-led review does not. The route reports `fallback: true`, and `crossFamily: false` when it had to use the lead's own family. If nothing qualifies, it fails closed without starting inference. It never silently picks an older-generation model.
+- **Fallbacks.** Each route has its own ordered fallback list ([full table](docs/model-routing.md#routes)). Usually GPT-6.2 Sol falls back to GPT-6.1 Sol, and GPT-6.2 Astra falls back to GPT-6 Astra. Correctness and sparring also try the other family's strongest model, but Claude-led review does not. The route reports `fallback: true`, and `crossFamily: false` when it had to use the lead's own family. If nothing qualifies, it fails closed without starting inference. It never silently picks an older-generation model.
 - **Escalation.** You can escalate a finished routed job once, with `parentJobId` and a fresh self-contained brief. Luna escalates to Sol, and Sol escalates to the ceiling for the lead: Astra for Claude, Opus 5.5 for Codex or no lead. Astra and Opus 5.5 can't be escalated further. Previous output isn't forwarded automatically, and cancelled or timed-out jobs can't be escalated.
 - **No cost-based routing.** The router doesn't route on price. Plan pricing and allowances vary.
 
@@ -172,6 +172,10 @@ The one exception to "no execution". The owner approves actions in `~/.config/co
 
 Failed orchestration requests that never started a job free their request ID. `copilot_orchestrate` starts a lead session that may call `delegate_task`, plus any tools the call's grants provide; children get the same grants. Each child is routed by the same router, inheriting the outer `leadFamily`. Select the lead explicitly (e.g. `model: "gpt-6-astra"`) or let the router choose. Defaults are eight nodes including the lead, depth two (configurable 0–3), 100,000 observed tokens, 32 usage events and a 300-second outer deadline. Token and usage thresholds are **soft, post-paid stops**, not spend caps. See [recursive delegation](docs/recursive-delegation.md).
 
+## Peer conversations
+
+`copilot_peer_open` records a lasting conversation (route, fixed grants, optional preamble, soft token budget, idle expiry) without inference. Each `copilot_peer_send` is an ordinary job, collected with `copilot_wait`, that creates or resumes the peer's Copilot session. Every turn re-supplies the full lockdown and reruns the exact-toolset check, because the SDK does not persist restrictions across resume. Peers differ from one-off jobs in three ways: they load the user's personal Copilot instructions, they append to Copilot's system message rather than replace it, and they keep context compaction on. One turn runs at a time per peer, across server processes, enforced by a lock file with stale detection. Staged edits not applied before the next turn are discarded. Peers refuse `files` together with `web` while the leak guard is per job. Records live in `~/.local/state/copilot-counterpart/peers/` (`COPILOT_COUNTERPART_PEERS_DIR` overrides). `copilot_peer_close` deletes the peer's session log by default. Use one-off jobs for reviews, where independence from the lead's history matters.
+
 ## Job history
 
 Finished jobs are appended to `~/.local/state/copilot-counterpart/history.jsonl` (mode `0600`; override the path with `COPILOT_COUNTERPART_HISTORY`, or set it to `off`). Every server process on the machine appends to the same file, so Codex and Claude share it, and it survives restarts. It holds metadata only: role, model, effort, lead family and routing flags, status, token usage, duration, which grants were used, and feedback. It never stores prompts, results or file contents. The file rotates at 5 MB, keeping one previous file.
@@ -188,7 +192,7 @@ Set `COPILOT_COUNTERPART_AUDIT_LOG` to a file path to append every file, web and
 
 Only send context you are authorized to share; never send secrets. Opaque provider metadata and encrypted reasoning are filtered from returned events. This is not a general redaction service.
 
-Live jobs and events live in memory in one MCP process; only the metadata above is persisted. A restart loses running jobs, events and deduplication, and graceful shutdown terminates the runtimes it owns. The SDK may persist sessions and logs under `~/.copilot`, and `copilot_forget` doesn't delete them. Token usage is aggregated from observed usage events; it isn't an invoice, and missing events don't prove zero consumption.
+Live jobs and events live in memory in one MCP process; only the metadata above is persisted. A restart loses running jobs, events and deduplication, and graceful shutdown terminates the runtimes it owns. The SDK persists every session's full log (prompt, granted file text, tool results, answer) under `~/.copilot/session-state`. `copilot_forget` deletes the forgotten job's log, and server start prunes Counterpart-created logs older than 14 days, at most once a day. A log counts as Counterpart's when its recorded working folder is a Counterpart temp folder directly under the system temp directory. Orchestration children's logs and open peers' logs are left alone until they age out or the peer closes. Set `COPILOT_COUNTERPART_SESSION_RETENTION_DAYS` to a number of days, or to `off` to keep every log. Token usage is aggregated from observed usage events; it isn't an invoice, and missing events don't prove zero consumption.
 
 ## Development
 

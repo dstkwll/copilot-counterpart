@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DelegationTree } from '../src/tree.mjs';
 import { Supervisor } from '../src/supervisor.mjs';
-const catalog = () => ['gpt-6-astra','gpt-6-luna','gpt-6-sol','claude-opus-5.5'].map(id => ({id,supportedReasoningEfforts:['high','medium']}));
+const catalog = () => ['gpt-6.2-astra','gpt-6-astra','gpt-6-luna','gpt-6.2-sol','gpt-6.1-sol','claude-opus-5.5'].map(id => ({id,supportedReasoningEfforts:['high','medium']}));
 const brief = (allowDelegation=false) => ({task:'compute',context:'synthetic',acceptanceCriteria:'answer',role:'analysis',complexity:'small',risk:'low',allowDelegation});
 function harness(behavior, limits={}, options={}) {
   const events=[], opened=[], stopped=[];
@@ -141,5 +141,5 @@ test('children inherit the lead family: anthropic-led sparring routes to Astra, 
   await tree.tool(node).handler({...brief(),role:'review',complexity:'normal'},{toolCallId:'rev'});
  },{},{routing:{leadFamily:'anthropic'}});
  await h.job.task;
- assert.deepEqual(h.opened.map(x=>x.model),['gpt-6-astra','gpt-6-astra','gpt-6-sol']);
+ assert.deepEqual(h.opened.map(x=>x.model),['gpt-6-astra','gpt-6.2-astra','gpt-6.2-sol']);
 });

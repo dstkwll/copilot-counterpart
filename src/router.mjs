@@ -15,35 +15,37 @@ export const delegateSchema = {
   ...grantSchema,
   timeoutSeconds: z.number().int().min(1).max(900).default(300)
 };
-export const LEAD_FAMILIES = ['openai', 'anthropic'];
+export const LEAD_FAMILIES = ['openai', 'anthropic', 'google'];
 export const leadFamilySchema = z.enum(LEAD_FAMILIES).optional()
-  .describe('Model family of the orchestrating assistant (Codex: openai, Claude: anthropic). Reviews prefer the other family. Defaults to the server\'s COPILOT_COUNTERPART_LEAD_FAMILY.');
+  .describe('Model family of the orchestrating assistant (Codex: openai, Claude: anthropic, Gemini: google). Reviews prefer another family. Defaults to the server\'s COPILOT_COUNTERPART_LEAD_FAMILY.');
 delegateSchema.leadFamily = leadFamilySchema;
 const inputSchema = z.object(delegateSchema).strict();
 
 export const MODELS = {
-  astra: 'gpt-6-astra', sol: 'gpt-6.1-sol', solPrev: 'gpt-6-sol', luna: 'gpt-6-luna', opus: 'claude-opus-5.5'
+  astra: 'gpt-6.2-astra', astraPrev: 'gpt-6-astra', sol: 'gpt-6.2-sol', solPrev: 'gpt-6.1-sol', luna: 'gpt-6-luna', opus: 'claude-opus-5.5'
 };
-const { astra: ASTRA, sol: SOL, solPrev: SOL_PREV, luna: LUNA, opus: OPUS } = MODELS;
+const { astra: ASTRA, astraPrev: ASTRA_PREV, sol: SOL, solPrev: SOL_PREV, luna: LUNA, opus: OPUS } = MODELS;
+const ASTRAS = [ASTRA, ASTRA_PREV];
 const SOLS = [SOL, SOL_PREV];
-// Strongest model per family: the escalation ceiling and the sparring partner.
-const CEILING = { openai: ASTRA, anthropic: OPUS };
-export const POLICY_VERSION = 3;
+// Strongest models per family: the escalation ceilings and sparring partners.
+const CEILING_MODELS = new Set([...ASTRAS, OPUS]);
+export const POLICY_VERSION = 4;
 
 export function modelFamily(id = '') {
   if (id.startsWith('gpt-')) return 'openai';
   if (id.startsWith('claude-')) return 'anthropic';
+  if (id.startsWith('gemini-')) return 'google';
   return 'other';
 }
 
-// Independent roles (review, correctness, sparring) prefer the family opposite the lead.
+// Independent roles (review, correctness, sparring) prefer a family different from the lead.
 // With no lead configured the router keeps a lead-neutral table.
 function independentCandidates(role, lead) {
-  const sparring = lead === 'anthropic' ? [ASTRA, ...SOLS] : [OPUS, ...SOLS];
+  const sparring = lead === 'anthropic' ? [...ASTRAS, ...SOLS] : (lead === 'openai' ? [OPUS, ...SOLS] : [OPUS, ...ASTRAS, ...SOLS]);
   if (role === 'sparring') return sparring;
-  if (lead === 'anthropic') return role === 'correctness' ? [...SOLS, ASTRA] : [...SOLS];
+  if (lead === 'anthropic') return role === 'correctness' ? [...SOLS, ...ASTRAS] : [...SOLS];
   if (lead === 'openai') return [OPUS, ...SOLS];
-  return role === 'correctness' ? [...SOLS, OPUS] : [...SOLS];
+  return role === 'correctness' ? [...SOLS, OPUS, ...ASTRAS] : [...SOLS];
 }
 
 const instructions = {
@@ -71,9 +73,9 @@ export function chooseRoute(input, catalog, { parent, leadFamily } = {}) {
   if (parent) {
     if (!parent.route || parent.route.depth >= 1) throw new Error('Only one escalation is allowed for a routed job.');
     if (!['completed', 'failed'].includes(parent.status)) throw new Error('Escalate only a completed or failed job, not cancelled/running/timed-out work.');
-    if (Object.values(CEILING).includes(parent.model)) throw new Error('Already at the escalation ceiling; orchestrator must adjudicate.');
-    const ceiling = lead === 'anthropic' ? ASTRA : OPUS;
-    candidates = SOLS.includes(parent.model) ? [ceiling] : [...SOLS, ceiling];
+    if (CEILING_MODELS.has(parent.model)) throw new Error('Already at the escalation ceiling; orchestrator must adjudicate.');
+    const ceiling = lead === 'anthropic' ? ASTRAS : [OPUS];
+    candidates = SOLS.includes(parent.model) ? [...ceiling] : [...SOLS, ...ceiling];
     reason = 'One supervised escalation after reviewing the prior outcome.';
   } else if (input.role === 'sparring' || (input.role === 'review' && input.risk === 'high')) {
     candidates = independentCandidates('sparring', lead); reason = 'Consequential design/counterpoint review.';
