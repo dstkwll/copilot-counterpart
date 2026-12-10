@@ -93,20 +93,20 @@ The skill defers to *your* sharing authorization. To let the assistant delegate 
 
 Start a new session after registering so the tools and skill are picked up. Already-running server processes keep the routing policy they loaded.
 
-## Routing (policy v3)
+## Routing (policy v4)
 
-`copilot_delegate` takes `requestId`, `role`, `task`, `context`, `acceptanceCriteria`, `sharingAuthorized: true`, and optional `complexity` (small/normal/complex), `risk` (low/high), `leadFamily` (`openai`/`anthropic`, overriding the server default), `parentJobId` and `timeoutSeconds`.
+`copilot_delegate` takes `requestId`, `role`, `task`, `context`, `acceptanceCriteria`, `sharingAuthorized: true`, and optional `complexity` (small/normal/complex), `risk` (low/high), `leadFamily` (`openai`/`anthropic`/`google`, overriding the server default), `parentJobId` and `timeoutSeconds`.
 
-| Role | Claude lead (`anthropic`) | Codex lead (`openai`) | No lead configured |
+| Role | Claude lead (`anthropic`) | Codex lead (`openai`) | Gemini / unset (`google`) |
 | --- | --- | --- | --- |
-| review | GPT-6.1 Sol high | Claude Opus 5.5 high | GPT-6.1 Sol high |
-| correctness | GPT-6.1 Sol high | Claude Opus 5.5 high | GPT-6.1 Sol high |
-| sparring, high-risk review | GPT-6 Astra high | Claude Opus 5.5 high | Claude Opus 5.5 high |
+| review | GPT-6.2 Sol high | Claude Opus 5.5 high | GPT-6.2 Sol high |
+| correctness | GPT-6.2 Sol high | Claude Opus 5.5 high | GPT-6.2 Sol high |
+| sparring, high-risk review | GPT-6.2 Astra high | Claude Opus 5.5 high | Claude Opus 5.5 high |
 | analysis / code_proposal, small | GPT-6 Luna medium | same | same |
-| analysis / code_proposal, normal | GPT-6.1 Sol medium | same | same |
-| analysis / code_proposal, complex or high risk | GPT-6.1 Sol high | same | same |
+| analysis / code_proposal, normal | GPT-6.2 Sol medium | same | same |
+| analysis / code_proposal, complex or high risk | GPT-6.2 Sol high | same | same |
 
-- **Fallbacks.** Each route has its own ordered fallback list ([full table](docs/model-routing.md#routes)). Usually GPT-6.1 Sol falls back to GPT-6 Sol. Correctness and sparring also try the other family's strongest model, but Claude-led review does not. The route reports `fallback: true`, and `crossFamily: false` when it had to use the lead's own family. If nothing qualifies, it fails closed without starting inference. It never silently picks an older-generation model.
+- **Fallbacks.** Each route has its own ordered fallback list ([full table](docs/model-routing.md#routes)). Usually GPT-6.2 Sol falls back to GPT-6.1 Sol, and GPT-6.2 Astra falls back to GPT-6 Astra. Correctness and sparring also try the other family's strongest model, but Claude-led review does not. The route reports `fallback: true`, and `crossFamily: false` when it had to use the lead's own family. If nothing qualifies, it fails closed without starting inference. It never silently picks an older-generation model.
 - **Escalation.** You can escalate a finished routed job once, with `parentJobId` and a fresh self-contained brief. Luna escalates to Sol, and Sol escalates to the ceiling for the lead: Astra for Claude, Opus 5.5 for Codex or no lead. Astra and Opus 5.5 can't be escalated further. Previous output isn't forwarded automatically, and cancelled or timed-out jobs can't be escalated.
 - **No cost-based routing.** The router doesn't route on price. Plan pricing and allowances vary.
 
