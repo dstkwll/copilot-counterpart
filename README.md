@@ -22,7 +22,7 @@ The router picks the model and reasoning effort from the task's role, complexity
   - `files` ([scoped files](#scoped-files)): reads limited to named paths, writes staged in memory and applied only by the lead through `copilot_apply`.
   - `web: true` ([web reads](#web-reads)): GET-only reads of public pages and APIs; local and private-network addresses are refused; every fetch is logged.
   - `actions` ([named actions](#named-actions)): only commands the owner approved in a registry, by name, with arguments matching each entry's patterns, run without a shell.
-- `sharingAuthorized: true` is required on every inference call. It is the orchestrator's attestation that the user or project permits sending that context to Copilot, not an independent policy check.
+- `sharingAuthorized: true` is required on every inference call. It is the orchestrator's attestation that the user or project permits sending that context to Copilot, not an independent policy check. A user can keep a standing authorization in `~/.config/copilot-counterpart/sharing.md`, which the skill tells leads to read; the server itself never reads it, so each call still needs the attestation.
 - At most two active jobs, 32 retained jobs, 512 events per job, a five-minute default deadline (15 minute maximum), and one supervised escalation per job.
 - Opt-in recursive delegation (`copilot_orchestrate`) is bounded to eight nodes and depth three; its lead and children share the call's grants.
 
